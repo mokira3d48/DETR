@@ -1,0 +1,11 @@
+Pyyaml
+numpy
+# scikit-learn==1.8.0
+matplotlib
+tqdm==4.67.1
+matplotlib==3.10.8
+torch==2.8.0
+torchvision==0.23.0
+torchinfo==1.8.0
+# einops==0.2.8
+tensorboard==2.20.0
