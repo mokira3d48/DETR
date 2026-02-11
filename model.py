@@ -5,6 +5,70 @@ import torch.nn.functional as F
 from torchvision import models, ops
 
 
+class TransformerEncoder(nn.Module):
+
+    def __init__(
+        self,
+        num_layers: int,
+        num_heads: int,
+        d_model: int,
+        ff_inner_dim: int,
+        dropout_prob: float=0.2
+    ) -> None:
+        super().__init__()
+        self._num_layers = num_layers
+        self._dropout_prob = dropout_prob
+
+        ## Self Attention Module for all encoder layers;
+        self.attns = nn.ModuleList([nn.MultiheadAttention(d_model, num_heads, dropout_prob) for _ in range(num_layers)])
+        
+        ## MLP Module for all encoder layers;
+        self.ffs = nn.ModuleList([
+            nn.Sequential(
+                nn.Linear(d_model, ff_inner_dim),
+                nn.ReLU(),
+                nn.Dropout(self._dropout_prob),
+                nn.Linear(ff_inner_dim, d_model),)
+            for _ in range(num_layers)
+        ])
+
+        ## Norm for Self Attention for all encoder layers;
+        self.attn_norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in range(num_layers)])
+
+        ## Norm for MLP for all encoder layers;
+        self.ff_norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in range(num_layers)])
+
+        ## Dropout for Self Attention for all encoder layers;
+        self.attn_dropouts = nn.ModuleList([nn.Dropout(self._dropout_prob) for _ in range(num_layers)])
+
+        ## Norm for encoder output;
+        self.output_norm = nn.LayerNorm(d_model)
+    
+    def forward(self, x: torch.Tensor, spatial_position_embedding: torch.Tensor) -> torch.Tensor:
+        out = x
+        attn_weights = []
+        for i in range(self._num_layers):
+            ## Norm, Self Attention, Dropout and Residual;
+            in_attn = self.attn_norms[i](out)
+            ## Add spatial position embedding to q, k for self attention;
+            q = in_attn + spatial_position_embedding
+            k = in_attn + spatial_position_embedding
+            out_attn, attn_weight = self.attns[i](query=q, key=k, value=in_attn)
+            attn_weights.append(attn_weight)
+            out_attn = self.attn_dropouts[i](out_attn)
+            out = out + out_attn
+
+            ## Norm, MLP, Dropout and Residual;
+            in_ff = self.ff_norms[i](out)
+            out_ff = self.ffs[i](in_ff)
+            out_ff = self.ff_dropouts[i](out_ff)
+            out = out + out_ff
+
+        ## Output Normalization;
+        out = self.output_norm(out)
+        return out, torch.stack(attn_weights)
+
+
 class DETR(nn.Module):
     """
     DEFR model class witch instanciates all layers of DETR.
@@ -75,5 +139,5 @@ class DETR(nn.Module):
             nn.ReLU(),
             nn.Linear(self._d_model, self._d_model),
             nn.ReLU(),
-            nn.Linear(self._d_model, 4),
-        )
+            nn.Linear(self._d_model, 4),)
+        
