@@ -1,8 +1,42 @@
 import math
+from typing import Tuple
+from dataclasses import dataclass
+
 import torch
 from torch import nn
 import torch.nn.functional as F
 from torchvision import models, ops
+
+
+def get_spatial_position_embedding(pos_emb_dim: int, feat_map: torch.Tensor) -> torch.Tensor:
+    assert pos_emb_dim % 4 == 0, "Position embedding dimension must be divisible by 4."
+
+    grid_size_h, grid_size_w = feat_map.shape[2], feat_map.shape[3]
+    grid_h = torch.arange(grid_size_h, dtype=torch.float32, device=feat_map.device)
+    grid_w = torch.arange(grid_size_w, dtype=torch.float32, device=feat_map.device)
+    
+    grid = torch.meshgrid(grid_h, grid_w, indexing='ij')
+    grid = torch.stack(grid, dim=0)
+
+    # grid_h_position -> (Number of grid cell tokens,)
+    grid_h_position = grid[0].reshape(-1)
+    grid_w_position = grid[1].reshape(-1)
+
+    # factor = 10000^(2i / d_model)
+    factor = 10000 ** (
+        torch.arange(start=0, end=(pos_emb_dim // 4), dtype=torch.float32, device=feat_map.device) / (pos_emb_dim // 4)
+    )
+
+    grid_h_emb = grid_h_position[:, None].repeat(1, pos_emb_dim // 4) / factor
+    grid_h_emb = torch.cat([torch.sin(grid_h_emb), torch.cos(grid_h_emb)], dim=-1)
+    # grid_h_emb -> (Number of grid cell tokens, pos_emb_dim // 2).
+
+    grid_w_emb = grid_w_position[:, None].repeat(1, pos_emb_dim // 4) / factor
+    grid_w_emb = torch.cat([torch.sin(grid_w_emb), torch.cos(grid_w_emb)], dim=-1)
+    pos_emb = torch.cat([grid_h_emb, grid_w_emb], dim=-1)
+
+    # pos_emb -> (Number of grid cell tokens, pos_emb_dim).
+    return pos_emb
 
 
 class TransformerEncoder(nn.Module):
@@ -15,13 +49,17 @@ class TransformerEncoder(nn.Module):
         ff_inner_dim: int,
         dropout_prob: float=0.2
     ) -> None:
+
         super().__init__()
+
         self._num_layers = num_layers
         self._dropout_prob = dropout_prob
 
         ## Self Attention Module for all encoder layers;
-        self.attns = nn.ModuleList([nn.MultiheadAttention(d_model, num_heads, dropout_prob) for _ in range(num_layers)])
-        
+        self.attns = nn.ModuleList(
+            [nn.MultiheadAttention(d_model, num_heads, dropout_prob) for _ in range(num_layers)]
+        )
+
         ## MLP Module for all encoder layers;
         self.ffs = nn.ModuleList([
             nn.Sequential(
@@ -33,23 +71,36 @@ class TransformerEncoder(nn.Module):
         ])
 
         ## Norm for Self Attention for all encoder layers;
-        self.attn_norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in range(num_layers)])
+        self.attn_norms = nn.ModuleList(
+            [nn.LayerNorm(d_model) for _ in range(num_layers)]
+        )
 
         ## Norm for MLP for all encoder layers;
-        self.ff_norms = nn.ModuleList([nn.LayerNorm(d_model) for _ in range(num_layers)])
+        self.ff_norms = nn.ModuleList(
+            [nn.LayerNorm(d_model) for _ in range(num_layers)]
+        )
 
         ## Dropout for Self Attention for all encoder layers;
-        self.attn_dropouts = nn.ModuleList([nn.Dropout(self._dropout_prob) for _ in range(num_layers)])
+        self.attn_dropouts = nn.ModuleList(
+            [nn.Dropout(self._dropout_prob) for _ in range(num_layers)]
+        )
+
+        ## Dropout for Feed Forward for all encoder layers;
+        self.ff_dropouts = nn.ModuleList(
+            [nn.Dropout(self._dropout_prob) for _ in range(num_layers)]
+        )
 
         ## Norm for encoder output;
         self.output_norm = nn.LayerNorm(d_model)
-    
+
     def forward(self, x: torch.Tensor, spatial_position_embedding: torch.Tensor) -> torch.Tensor:
         out = x
         attn_weights = []
+
         for i in range(self._num_layers):
             ## Norm, Self Attention, Dropout and Residual;
             in_attn = self.attn_norms[i](out)
+
             ## Add spatial position embedding to q, k for self attention;
             q = in_attn + spatial_position_embedding
             k = in_attn + spatial_position_embedding
@@ -67,6 +118,145 @@ class TransformerEncoder(nn.Module):
         ## Output Normalization;
         out = self.output_norm(out)
         return out, torch.stack(attn_weights)
+
+
+class TransformerDecoder(nn.Module):
+
+    def __init__(
+        self,
+        num_layers: int,
+        num_heads: int,
+        d_model: int,
+        ff_inner_dim: int,
+        dropout_prob: float=0.0
+    ) -> None:
+
+        super().__init__()
+
+        self._num_layers = num_layers
+        self._dropout_prob = dropout_prob
+
+        ## Self Attention module for all decoder layers;
+        self.attns = nn.ModuleList(
+            [
+                nn.MultiheadAttention(d_model, num_heads, dropout=self._dropout_prob, batch_first=True)
+                for _ in range(num_layers)
+            ]
+        )
+
+        ## Cross Attention Module for all decoder layers;
+        self.cross_attns = nn.ModuleList(
+            [
+                nn.MultiheadAttention(d_model, num_heads, dropout=self._dropout_prob, batch_first=True)
+                for _ in range(num_layers)
+            ]
+        )
+
+        ## MLP Module for all decoder layers;
+        self.ffs = nn.ModuleList([
+            nn.Sequential(
+                nn.Linear(d_model, ff_inner_dim),
+                nn.ReLU(),
+                nn.Dropout(self._dropout_prob),
+                nn.Linear(ff_inner_dim, d_model),)
+            for _ in range(num_layers)
+        ])
+
+        ## Norm for Self Attention Module for all decoder layers;
+        self.attn_norms = nn.ModuleList(
+            [nn.LayerNorm(d_model) for _ in range(num_layers)]
+        )
+
+        ## Norm for Cross Attention Module for all decoder layers;
+        self.cross_attn_norms = nn.ModuleList(
+            [nn.LayerNorm(d_model) for _ in range(num_layers)]
+        )
+
+        ## Norm for MLP Module for all decoder layers;
+        self.ff_norms = nn.ModuleList(
+            [nn.LayerNorm(d_model) for _ in range(num_layers)]
+        )
+
+        ## Dropout for Attention Module for all decoder layers;
+        self.attn_dropouts = nn.ModuleList(
+            [nn.Dropout(self._dropout_prob) for _ in range(num_layers)]
+        )
+
+        ## Dropout for Cross Attention Module for all decoder layers;
+        self.cross_attn_dropouts = nn.ModuleList(
+            [nn.Dropout(self._dropout_prob) for _ in range(num_layers)]
+        )
+
+        ## Dropout for MLP Module for all decoder layers;
+        self.ff_dropouts = nn.ModuleList(
+            [nn.Dropout(self._dropout_prob) for _ in range(num_layers)]
+        )
+
+        ## Shared Output norm for all decoder outputs;
+        self.output_norm = nn.LayerNorm(d_model)
+    
+    def forward(
+        self,
+        query_objects: torch.Tensor,
+        encoder_output: torch.Tensor,
+        query_embedding: torch.Tensor,
+        spatial_position_embedding: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+
+        out = query_objects
+        decoder_outputs = []
+        decoder_cross_attn_weights = []
+
+        for i in range(self._num_layers):
+            # Norm, Self Attention, Dropout and Residual
+            in_attn = self.attn_norms[i](out)
+            q = in_attn + query_embedding
+            k = in_attn + query_embedding
+            out_attn, _ = self.attns[i](query=q, key=k, value=in_attn)
+            out_attn = self.attn_dropouts[i](out_attn)
+            out = out + out_attn
+
+            # Norm, Cross Attention, Dropout and Residual
+            in_attn = self.cross_attn_norms[i](out)
+            q = in_attn + query_embedding
+            k = encoder_output + spatial_position_embedding
+            out_attn, decoder_cross_attn = self.cross_attns[i](query=q, key=k, value=encoder_output)
+            decoder_cross_attn_weights.append(decoder_cross_attn)
+            out_attn = self.cross_attn_dropouts[i](out_attn)
+            out = out + out_attn
+
+            # Norm, MLP, Dropout and Residual
+            in_ff = self.ff_norms[i](out)
+            out_ff = self.ffs[i](in_ff)
+            out_ff = self.ff_dropouts[i](out_ff)
+            out = out + out_ff
+            decoder_outputs.append(self.output_norm(out))
+
+        output = torch.stack(decoder_outputs)
+        return output, torch.stack(decoder_cross_attn_weights)
+
+
+@dataclass
+class DETRConfig:
+
+    backbone_channels: int
+    d_model: int
+    num_queries: int
+    num_classes: int
+    num_encoder_layers: int
+    num_decoder_layers: int
+    encoder_attn_heads: int
+    decoder_attn_heads: int
+    ff_inner_dim: int
+    cls_cost_weight: float
+    l1_cost_weight: float
+    giou_cost_weight: float
+    bg_cls_weight: float
+    nms_threshold: float
+    bg_class_idx: int
+    bbox_dim: int = 4
+    frozen_backbone: bool = False
+    dropout_prob: float = 0.1
 
 
 class DETR(nn.Module):
@@ -97,10 +287,13 @@ class DETR(nn.Module):
         bg_cls_weight: float,
         nms_threshold: float,
         bg_class_idx: int,
+        bbox_dim: int=4,
         frozen_backbone: bool=False,
         dropout_prob: float=0.1,
     ) -> None:
+
         super().__init__()
+
         self._backbone_channels = backbone_channels
         self._d_model = d_model
         self._num_queries = num_queries
@@ -112,32 +305,86 @@ class DETR(nn.Module):
         self._bg_cls_weight = bg_cls_weight
         self._nms_threshold = nms_threshold
         self._bg_class_idx = bg_class_idx
+
         valid_bg_idx = self._bg_class_idx == 0 or self._bg_class_idx == (self._num_classes - 1)
         assert valid_bg_idx, "Background can only be 0 or num_classes - 1."
 
         self.backbone = nn.Sequential(
             *list(
                 models.resnet34(
-                    weights=models.ResNet34_Weights.IMAGENET1K_V1, norm_layer=ops.FrozenBatchNorm2d).children()
+                    weights=models.ResNet34_Weights.IMAGENET1K_V1,
+                    norm_layer=ops.FrozenBatchNorm2d
+                ).children()
             )[:-2]
         )
         if frozen_backbone:
             for param in self.backbone.parameters():
                 param.requires_grad = False
 
-        self.backbone_proj = nn.Conv2d(self._backbone_channels, self._d_model, kernel_size=1)
+        self.backbone_proj = nn.Conv2d(
+            in_channels=self._backbone_channels,
+            out_channels=self._d_model,
+            kernel_size=1
+        )
+
         self.encoder = TransformerEncoder(
-            num_layers=num_encoder_layers, num_heads=encoder_attn_heads, d_model=d_model, ff_inner_dim=ff_inner_dim,
-            dropout_prob=dropout_prob)
+            num_layers=num_encoder_layers,
+            num_heads=encoder_attn_heads,
+            d_model=d_model,
+            ff_inner_dim=ff_inner_dim,
+            dropout_prob=dropout_prob
+        )
+
         self.query_embed = nn.Parameter(torch.randn(self._num_queries, self._d_model))
+
         self.decoder = TransformerDecoder(
-            num_layers=num_decoder_layers, num_heads=decoder_attn_heads, d_model=d_model, ff_inner_dim=ff_inner_dim,
-            dropout_prob=dropout_prob)
+            num_layers=num_decoder_layers,
+            num_heads=decoder_attn_heads,
+            d_model=d_model,
+            ff_inner_dim=ff_inner_dim,
+            dropout_prob=dropout_prob
+        )
+
         self.class_mlp = nn.Linear(self._d_model, self._num_classes)
         self.bbox_mlp = nn.Sequential(
             nn.Linear(self._d_model, self._d_model),
             nn.ReLU(),
             nn.Linear(self._d_model, self._d_model),
             nn.ReLU(),
-            nn.Linear(self._d_model, 4),)
-        
+            nn.Linear(self._d_model, bbox_dim),
+        )
+    
+    def forward(
+        self,
+        x: torch.Tensor,
+        targets: torch.Tensor=None,
+        score_thresh: int=0,
+        use_nms: bool=False
+    ) -> torch.Tensor:
+        # x -> (B, C, H, W)
+        # default d_model - 256
+        # default C - 3
+        # default H, W - 640,640
+        # default feat_h, feat_w - 20,20
+
+        conv_out = self.backbone(x) # (B, C_back, feat_h, feat_w)
+        # default C_back - 512
+
+        conv_out = self.backbone_proj(conv_out)
+
+        batch_size, d_model, feat_h, feat_w = conv_out.shape
+        spatial_pos_embed = get_spatial_position_embedding(self._d_model, conv_out)
+        # spatial_pos_embed -> (feat_h * feat_w, d_model)
+
+        conv_out = conv_out.reshape(batch_size, d_model, feat_h * feat_w).transpose(1, 2)
+        # conv_out -> (B, feat_h*feat_w, d_model)
+
+        # Encoder Cell
+        enc_output, enc_attn_weights = self.encoder(conv_out, spatial_pos_embed)
+        # enc_output -> (B, feat_h*feat_w, d_model)
+        # enc_attn_weights -> (num_encoder_layers, B, feat_h*feat_w, feat_h*feat_w)
+
+        query_objects = torch.zeros_like(self.query_embed.unsqueeze(0).repeat((batch_size, 1, 1)))
+        # query_objects -> (B, num_queries, d_model)
+
+
