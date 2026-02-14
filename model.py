@@ -1,6 +1,7 @@
 import math
 from typing import Tuple
 from dataclasses import dataclass
+from collections import defaultdict
 
 import torch
 from torch import nn
@@ -49,7 +50,6 @@ class TransformerEncoder(nn.Module):
         ff_inner_dim: int,
         dropout_prob: float=0.2
     ) -> None:
-
         super().__init__()
 
         self._num_layers = num_layers
@@ -128,9 +128,8 @@ class TransformerDecoder(nn.Module):
         num_heads: int,
         d_model: int,
         ff_inner_dim: int,
-        dropout_prob: float=0.0
+        dropout_prob: float=0.0,
     ) -> None:
-
         super().__init__()
 
         self._num_layers = num_layers
@@ -202,7 +201,6 @@ class TransformerDecoder(nn.Module):
         query_embedding: torch.Tensor,
         spatial_position_embedding: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-
         out = query_objects
         decoder_outputs = []
         decoder_cross_attn_weights = []
@@ -291,7 +289,6 @@ class DETR(nn.Module):
         frozen_backbone: bool=False,
         dropout_prob: float=0.1,
     ) -> None:
-
         super().__init__()
 
         self._backbone_channels = backbone_channels
@@ -353,7 +350,7 @@ class DETR(nn.Module):
             nn.ReLU(),
             nn.Linear(self._d_model, bbox_dim),
         )
-    
+
     def forward(
         self,
         x: torch.Tensor,
@@ -368,23 +365,113 @@ class DETR(nn.Module):
         # default feat_h, feat_w - 20,20
 
         conv_out = self.backbone(x) # (B, C_back, feat_h, feat_w)
-        # default C_back - 512
+        #: default C_back - 512
 
         conv_out = self.backbone_proj(conv_out)
 
         batch_size, d_model, feat_h, feat_w = conv_out.shape
         spatial_pos_embed = get_spatial_position_embedding(self._d_model, conv_out)
-        # spatial_pos_embed -> (feat_h * feat_w, d_model)
+        #: spatial_pos_embed -> (feat_h * feat_w, d_model)
 
         conv_out = conv_out.reshape(batch_size, d_model, feat_h * feat_w).transpose(1, 2)
-        # conv_out -> (B, feat_h*feat_w, d_model)
+        #: conv_out -> (B, feat_h*feat_w, d_model)
 
         # Encoder Cell
         enc_output, enc_attn_weights = self.encoder(conv_out, spatial_pos_embed)
-        # enc_output -> (B, feat_h*feat_w, d_model)
-        # enc_attn_weights -> (num_encoder_layers, B, feat_h*feat_w, feat_h*feat_w)
+        #: enc_output -> (B, feat_h*feat_w, d_model)
+        #: enc_attn_weights -> (num_encoder_layers, B, feat_h*feat_w, feat_h*feat_w)
 
         query_objects = torch.zeros_like(self.query_embed.unsqueeze(0).repeat((batch_size, 1, 1)))
-        # query_objects -> (B, num_queries, d_model)
+        #: query_objects -> (B, num_queries, d_model)
+
+        decoder_outputs = self.decoder(
+            query_objects,
+            enc_output,
+            self.query_embed.unsqueeze(0).repeat((batch_size, 1, 1)),
+            spatial_pos_embed,
+        )
+        query_objects, decoder_attn_weights = decoder_outputs
+        #: query_objects -> (num_decoder_layers, 8, num_queries, d_model)
+        #: decoder_attn_weights -> (num_decoder_layer, B, num_queries, feat_h*feat_w)
+
+        cls_output = self.class_mlp(query_objects)
+        #: cls_output -> (num_decoder_layers, B, num_queries, num_classes)
+
+        bbox_output = self.bbox_mlp(query_objects).sigmoid()
+        #: bbox_output -> (num_decoder_layers, B, num_queries, 4)
+
+        losses = defaultdict(list)
+        detections = []
+        detr_output = {}
+
+        if self.training:
+            num_decoder_layers = self._num_decoder_layers
+
+            ## Perform matching for each decoder layer;
+            for decoder_idx in range(num_decoder_layers):
+                cls_idx_output = cls_output[decoder_idx]
+                bbox_idx_output = bbox_output[decoder_idx]
+                with torch.no_grad():
+                    ## Concat all prediction boxes and class prob together;
+                    class_prob = cls_idx_output.reshape((-1, self._num_classes))
+                    class_prob = class_prob.softmax(dim=-1)
+                    #: class_prob -> (B*num_queries, num_classes)
+
+                    pred_boxes = bbox_idx_output.reshape((-1, 4))
+                    #: pred_boxes -> (B*num_queries, 4)
+
+                    ## Concat all target boxes and labels also together;
+                    target_labels = torch.cat([target['labels'] for target in targets])
+                    target_boxes = torch.cat([target['boxes'] for target in targets])
+                    #: len(target_labels) -> num_targets_for_entire_batch
+                    #: target_boxes -> (num_targets_for_entire_batch, 4)
+
+                    # Classification Cost
+                    cost_classification = -class_prob[:, target_labels]
+                    #: cost_cls -> (B*num_queries, num_targets_for_entire_batch)
+
+                    # DETR predicts cx,cy,w,h , we need convert to x1,y1,x2,y2 for giou.
+                    # According some datasets, we don't need to convert targets as they are already in x1,y1,x2,y2.
+                    pred_boxes_x1y1x2y2 = ops.box_convert(pred_boxes, 'cxcywh', 'xyxy')
+
+                    cost_localization_l1 = torch.cdist(pred_boxes_x1y1x2y2, target_boxes, p=1)
+                    #: cost_l1 -> (B*num_queries, num_targets_for_entire_batch)
+
+                    cost_localization_giou = -ops.generalized_box_iou(pred_boxes_x1y1x2y2, target_boxes)
+                    #: cost_giou -> (B*num_quries, num_targets_for_entire_batch)
+
+                    total_cost = cost_localization_l1 * self._l1_cost_weight \
+                        + cost_classification * self._cls_cost_weight \
+                        + cost_localization_giou * self._giou_cost_weight
+                    total_cost = total_cost.reshape(batch_size, self._num_queries, -1).cpu()
+                    #: total_cost -> (B, num_queries, num_targets_for_entire_batch)
+
+                    num_targets_paer_image = [len(target['labels']) for target in targets]
+                    total_cost_per_batch_image = total_cost.split(num_targets_paer_image, dim=-1)
+                    #: total_cost_per_image[0] = (B, num_queries, num_targets_0th_image)
+                    #: total_cost_per_image[i] = (B, num_queries, num_targets_ith_image)
+
+                    match_indices = []
+                    for batch_idx in range(batch_size):
+                        batch_idx_assignments = linear_sum_assignment(total_cost_per_batch_image[batch_idx][batch_idx])
+                        batch_idx_pred, batch_idx_target = batch_idx_assignments
+                        #: len(batch_idx_assignment_pred) = num_targets_ith_image
+
+                        match_indices.append(
+                            (
+                                torch.as_tensor(batch_idx_pred, dtype=torch.int64),
+                                torch.as_tensor(batch_idx_target, dtype=torch.int64),
+                            )
+                        )
+                        # match_indices -> [
+                        #   ([pred_box_a1, ...], [target_box_i1, ...]),
+                        #   ([pred_box_a2, ...], [target_box_i2, ...]),
+                        #   ... assignment pairs for ith batch image
+                        # ]
+                
+                # pred_batch_idx are batch indexes for each assignment pair.
+                pred_batch_idxs = torch.cat(
+                    [torch.ones_like(pred_idx) * i for i, (pred_idx, _) in enumerate(match_indices)]
+                )
 
 
