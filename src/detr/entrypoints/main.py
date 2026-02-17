@@ -12,12 +12,12 @@ import torch
 from torch.utils.data.dataloader import DataLoader
 from torch.optim.lr_scheduler import MultiStepLR
 
-from detr.model import DETR
+from detr.model import detr
 from detr.datasets.voc import VOCDataset
 
-_device = torch._device('cuda' if torch.cuda.is_available() else 'cpu')
+_device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 if torch.backends.mps.is_available():
-    _device = torch._device('mps')
+    _device = torch.device('mps')
     logger.info('Using mps')
 
 
@@ -43,12 +43,10 @@ def train(config: Dict[str, any]) -> None:
                                shuffle=True,
                                collate_fn=collate_function)
 
-    # Instantiate model and load checkpoint if present
-    model = DETR(
-        config=model_config,
-        num_classes=dataset_config['num_classes'],
-        bg_class_idx=dataset_config['bg_class_idx']
-    )
+    ## Instantiate model and load checkpoint if present;
+    model, config = detr(um_classes=dataset_config['num_classes'],
+                         bg_class_idx=dataset_config['bg_class_idx'],
+                         **model_config)
     model.to(_device)
     model.train()
 

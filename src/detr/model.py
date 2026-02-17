@@ -261,7 +261,7 @@ class DETRConfig:
     backbone_channels: int = 512
     d_model: int = 256
     num_queries: int = 25
-    num_classes: int = 20
+    num_classes: int = 21
     num_encoder_layers: int = 4
     num_decoder_layers: int = 4
     encoder_attn_heads: int = 8
@@ -294,7 +294,7 @@ class DETR(nn.Module):
         backbone_channels: int=512,
         d_model: int=256,
         num_queries: int=25,
-        num_classes: int=20,
+        num_classes: int=21,
         num_encoder_layers: int=4,
         num_decoder_layers: int=4,
         encoder_attn_heads: int=8,
@@ -614,3 +614,27 @@ class DETR(nn.Module):
             detr_output['dec_attn'] = decoder_attn_weights
 
         return detr_output
+
+
+def detr(config: DETRConfig=None, **kwargs) -> Tuple[DETR, DETRConfig]:
+    if config is None:
+        config = DETRConfig()
+    config.__dict__.update(kwargs)
+    model = DETR(backbone_channels=config.backbone_channels,
+                 d_model=config.d_model,
+                 num_queries=config.num_queries,
+                 num_classes=config.num_classes,
+                 num_encoder_layers=config.num_encoder_layers,
+                 num_decoder_layers=config.num_decoder_layers,
+                 encoder_attn_heads=config.encoder_attn_heads,
+                 decoder_attn_heads=config.decoder_attn_heads,
+                 ff_inner_dim=config.ff_inner_dim,
+                 cls_cost_weight=config.cls_cost_weight,
+                 l1_cost_weight=config.l1_cost_weight,
+                 giou_cost_weight=config.giou_cost_weight,
+                 bg_cls_weight=config.bg_cls_weight,
+                 bg_class_idx=config.bg_class_idx,
+                 bbox_dim=config.bbox_dim,
+                 frozen_backbone=config.frozen_backbone,
+                 dropout_prob=config.dropout_prob)
+    return model, config
