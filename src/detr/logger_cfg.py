@@ -26,8 +26,9 @@ def setup_logger():
 
     # ── 3. Console sublime (toujours présente) ──
     console_format = (
-        "<green>{time:YYYY-MM-DD HH:mm:ss}</green> - "
-        "<level>{level.icon} {level.name: <8}</level> - "
+        "<level>{level.icon}</level> "
+        "<green>[{time:YYYY-MM-DD HH:mm:ss}]</green> "
+        "<level>{level.name: >8}</level> "
         # "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
         "{message}"
     )

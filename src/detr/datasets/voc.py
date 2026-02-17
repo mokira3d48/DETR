@@ -1,4 +1,7 @@
 import os
+
+from loguru import logger
+
 import torch
 import torchvision.transforms.v2
 from torch.utils.data.dataset import Dataset
@@ -22,7 +25,7 @@ def load_images_and_anns(im_sets, label2idx, ann_fname, split):
     im_infos = []
     for im_set in im_sets:
         im_names = []
-        # Fetch all image names in txt file for this imageset
+        ## Fetch all image names in txt file for this imageset;
         for line in open(os.path.join(im_set, 'ImageSets', 'Main', '{}.txt'.format(ann_fname))):
             im_names.append(line.strip())
 
@@ -66,7 +69,7 @@ def load_images_and_anns(im_sets, label2idx, ann_fname, split):
             # ignoring a small number of images(15 to be precise)
             if len(detections) <= 25:
                 im_infos.append(im_info)
-    print('Total {} images found'.format(len(im_infos)))
+    logger.info('Total {} images found'.format(len(im_infos)))
     return im_infos
 
 
@@ -119,7 +122,7 @@ class VOCDataset(Dataset):
 
         self.label2idx = {classes[idx]: idx for idx in range(len(classes))}
         self.idx2label = {idx: classes[idx] for idx in range(len(classes))}
-        print(self.idx2label)
+        logger.info(str(self.idx2label))
         self.images_info = load_images_and_anns(self.im_sets, self.label2idx, self.fname, self.split)
 
     def __len__(self):

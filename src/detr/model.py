@@ -1,4 +1,3 @@
-import math
 from typing import Tuple, Dict, Any
 from dataclasses import dataclass
 from collections import defaultdict
@@ -16,7 +15,7 @@ def get_spatial_position_embedding(pos_emb_dim: int, feat_map: torch.Tensor) -> 
     grid_size_h, grid_size_w = feat_map.shape[2], feat_map.shape[3]
     grid_h = torch.arange(grid_size_h, dtype=torch.float32, device=feat_map.device)
     grid_w = torch.arange(grid_size_w, dtype=torch.float32, device=feat_map.device)
-    
+
     grid = torch.meshgrid(grid_h, grid_w, indexing='ij')
     grid = torch.stack(grid, dim=0)
 
@@ -67,7 +66,8 @@ class TransformerEncoder(nn.Module):
                 nn.Linear(d_model, ff_inner_dim),
                 nn.ReLU(),
                 nn.Dropout(self._dropout_prob),
-                nn.Linear(ff_inner_dim, d_model),)
+                nn.Linear(ff_inner_dim, d_model),
+            )
             for _ in range(num_layers)
         ])
 
@@ -158,7 +158,8 @@ class TransformerDecoder(nn.Module):
                 nn.Linear(d_model, ff_inner_dim),
                 nn.ReLU(),
                 nn.Dropout(self._dropout_prob),
-                nn.Linear(ff_inner_dim, d_model),)
+                nn.Linear(ff_inner_dim, d_model),
+            )
             for _ in range(num_layers)
         ])
 
@@ -562,8 +563,8 @@ class DETR(nn.Module):
             detr_output['loss'] = losses
         else:
             # For inference we are only interested in last layer outputs;
-            cls_output = cls_output[-1]    # cls_output -> (B, num_queries, num_classes)
-            bbox_output = bbox_output[-1]  # bbox_output -> (B, num_queries, 4)
+            cls_output = cls_output[-1]    # cls_output -> (B, num_queries, num_classes).
+            bbox_output = bbox_output[-1]  # bbox_output -> (B, num_queries, 4).
 
             prob = F.softmax(cls_output, -1)
 
@@ -573,7 +574,7 @@ class DETR(nn.Module):
                 labels = labels + 1
             else:
                 scores, labels = prob[..., :-1].max(-1)
-            
+
             ## Convert to x1y1x2y2 format;
             boxes = ops.box_convert(bbox_output, in_fmt='cxcywh', out_fmt='xyxy')
 
@@ -613,8 +614,3 @@ class DETR(nn.Module):
             detr_output['dec_attn'] = decoder_attn_weights
 
         return detr_output
-
-
-
-
-
