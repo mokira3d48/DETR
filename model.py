@@ -1,8 +1,9 @@
 import math
-from typing import Tuple
+from typing import Tuple, Dict, Any
 from dataclasses import dataclass
 from collections import defaultdict
 
+from scipy.optimize import linear_sum_assignment
 import torch
 from torch import nn
 import torch.nn.functional as F
@@ -236,22 +237,41 @@ class TransformerDecoder(nn.Module):
 
 @dataclass
 class DETRConfig:
+    """
+    model_params:
+        im_channels : 3
+        backbone_channels : 512
+        d_model : 256
+        num_queries : 25
+        freeze_backbone : True
+        encoder_layers : 4
+        encoder_attn_heads : 8
+        decoder_layers : 4
+        decoder_attn_heads : 8
+        dropout_prob : 0.1
+        ff_inner_dim : 2048
+        cls_cost_weight : 1.
+        l1_cost_weight : 5.
+        giou_cost_weight : 2.
+        bg_class_weight : 0.1
+        nms_threshold : 0.5
+    """
 
-    backbone_channels: int
-    d_model: int
-    num_queries: int
-    num_classes: int
-    num_encoder_layers: int
-    num_decoder_layers: int
-    encoder_attn_heads: int
-    decoder_attn_heads: int
-    ff_inner_dim: int
-    cls_cost_weight: float
-    l1_cost_weight: float
-    giou_cost_weight: float
-    bg_cls_weight: float
-    nms_threshold: float
-    bg_class_idx: int
+    backbone_channels: int = 512
+    d_model: int = 256
+    num_queries: int = 25
+    num_classes: int = 20
+    num_encoder_layers: int = 4
+    num_decoder_layers: int = 4
+    encoder_attn_heads: int = 8
+    decoder_attn_heads: int = 8
+    ff_inner_dim: int = 2048
+    cls_cost_weight: float = 1.0
+    l1_cost_weight: float = 5.0
+    giou_cost_weight: float = 2.0
+    bg_cls_weight: float = 0.1
+    nms_threshold: float = 0.5
+    bg_class_idx: int = 0
     bbox_dim: int = 4
     frozen_backbone: bool = False
     dropout_prob: float = 0.1
@@ -270,21 +290,21 @@ class DETR(nn.Module):
 
     def __init__(
         self,
-        backbone_channels: int,
-        d_model: int,
-        num_queries: int,
-        num_classes: int,
-        num_encoder_layers: int,
-        num_decoder_layers: int,
-        encoder_attn_heads: int,
-        decoder_attn_heads: int,
-        ff_inner_dim: int,
-        cls_cost_weight: float,
-        l1_cost_weight: float,
-        giou_cost_weight: float,
-        bg_cls_weight: float,
-        nms_threshold: float,
-        bg_class_idx: int,
+        backbone_channels: int=512,
+        d_model: int=256,
+        num_queries: int=25,
+        num_classes: int=20,
+        num_encoder_layers: int=4,
+        num_decoder_layers: int=4,
+        encoder_attn_heads: int=8,
+        decoder_attn_heads: int=8,
+        ff_inner_dim: int=2048,
+        cls_cost_weight: float=1.0,
+        l1_cost_weight: float=5.0,
+        giou_cost_weight: float=2.0,
+        bg_cls_weight: float=0.1,
+        nms_threshold: float=0.5,
+        bg_class_idx: int=0,
         bbox_dim: int=4,
         frozen_backbone: bool=False,
         dropout_prob: float=0.1,
@@ -357,7 +377,7 @@ class DETR(nn.Module):
         targets: torch.Tensor=None,
         score_thresh: int=0,
         use_nms: bool=False
-    ) -> torch.Tensor:
+    ) -> Dict[str, Any]:
         # x -> (B, C, H, W)
         # default d_model - 256
         # default C - 3
@@ -473,5 +493,128 @@ class DETR(nn.Module):
                 pred_batch_idxs = torch.cat(
                     [torch.ones_like(pred_idx) * i for i, (pred_idx, _) in enumerate(match_indices)]
                 )
+                #: pred_batch_idxs -> (num_targets_for_entire_batch, )
+                #: pred_query_idx are prediction box indexes(out of num_queries)
+                #: for each assignment pair.
+
+                pred_query_idx = torch.cat([pred_idx for (pred_idx,) in match_indices])
+                #: pred_query_idx -> (num_targets_for_entire_batch, )
+
+                # For all assigned prediction boxes, get the target label;
+                valid_obj_target_cls = torch.cat(
+                    [target['labels'][target_obj_idx] for target, (_, target_obj_idx) in zip(targets, match_indices)]
+                )
+                #: valid_obj_target_cls -> (num_targets_for_entire_batch,)
+
+                # Initialize target class for all predicted boxes to be background class.
+                target_classes = torch.full(
+                    size=cls_idx_output.shape[:2],
+                    full_value=self._bg_class_idx,
+                    dtype=torch.int64,
+                    device=cls_idx_output.device,
+                )
+                #: target_classes -> (B, num_queries)
+
+                # For predicted boxes that were assigned to same target, update their target label accordingly;
+                target_classes[(pred_batch_idxs, pred_query_idx)] = valid_obj_target_cls
+
+                # To ensure background class is not disproportionately attended by model;
+                cls_weights = torch.ones(self._num_classes)
+                cls_weights[self._bg_class_idx] = self._bg_cls_weight
+
+                ## Compute classification loss;
+                loss_cls = F.cross_entropy(
+                    input=cls_idx_output.reshape(-1, self._num_classes),
+                    target=target_classes.reshape(-1),
+                    weight=cls_weights.to(cls_idx_output.device)
+                )
+
+                ## Get pred box coordinates for all matched pred boxes;
+                matched_pred_boxes = bbox_idx_output[pred_batch_idxs, pred_query_idx]
+                #: matched_pred_boxes -> (num_targets_for_entire_batch, 4).
+
+                ## Get target box coordinates for all matched target boxes;
+                target_boxes = torch.cat(
+                    tensors=[
+                        target['boxes'][target_obj_idx]
+                        for target, (_, target_obj_idx) in zip(targets, match_indices)
+                    ],
+                    dim=0
+                )
+                #: target_boxes -> (num_targets_for_entire_batch, 4).
+
+                ## Convert matched pred boxes to x1y1x2y2 format;
+                matched_pred_boxes_x1y1x2y2 = ops.box_convert(matched_pred_boxes, 'cxcywh', 'xyxy')
+                #: Don't need to convert target boxes as they are in x1y1x2y2 format.
+
+                ## Compute L1 localization loss;
+                loss_bbox = F.l1_loss(matched_pred_boxes_x1y1x2y2, target_boxes, reduction='none')
+                loss_bbox = loss_bbox.sum() / matched_pred_boxes.shape[0]
+
+                ## Compute GIoU loss;
+                loss_giou = ops.generalized_box_iou_loss(matched_pred_boxes_x1y1x2y2, target_boxes)
+                loss_giou = loss_giou.sum() / matched_pred_boxes_x1y1x2y2.shape[0]
+
+                losses['classification'].append(loss_cls * self._cls_cost_weight)
+                losses['bbox_regression'].append(
+                    loss_bbox * self._l1_cost_weight + loss_giou * self._giou_cost_weight
+                )
+            detr_output['loss'] = losses
+        else:
+            # For inference we are only interested in last layer outputs;
+            cls_output = cls_output[-1]    # cls_output -> (B, num_queries, num_classes)
+            bbox_output = bbox_output[-1]  # bbox_output -> (B, num_queries, 4)
+
+            prob = F.softmax(cls_output, -1)
+
+            ## Get all query boxes and their best fg class as label;
+            if self._bg_class_idx == 0:
+                scores = labels = prob[..., 1:].max(-1)
+                labels = labels + 1
+            else:
+                scores, labels = prob[..., :-1].max(-1)
+            
+            ## Convert to x1y1x2y2 format;
+            boxes = ops.box_convert(bbox_output, in_fmt='cxcywh', out_fmt='xyxy')
+
+            for batch_idx in range(boxes.shape[0]):
+                scores_idx = scores[batch_idx]
+                labels_idx = labels[batch_idx]
+                boxes_idx = boxes[batch_idx]
+
+                ## Low score filtering;
+                keep_idxs = scores_idx >= score_thresh
+                scores_idx = scores_idx[keep_idxs]
+                boxes_idx = boxes_idx[keep_idxs]
+                labels_idx = labels_idx[keep_idxs]
+
+                ## NMS filtering;
+                if use_nms:
+                    keep_idxs = ops.batched_nms(
+                        boxes=boxes_idx,
+                        scores=scores_idx,
+                        idxs=labels_idx,
+                        iou_threshold=self._nms_threshold
+                    )
+                    scores_idx = scores_idx[keep_idxs]
+                    boxes_idx = boxes_idx[keep_idxs]
+                    labels_idx = labels_idx[keep_idxs]
+                
+                detections.append(
+                    {
+                        'boxes': boxes_idx,
+                        'scores': scores_idx,
+                        'labels': labels_idx,
+                    }
+                )
+
+            detr_output['detections'] = detections
+            detr_output['enc_attn'] = enc_attn_weights
+            detr_output['dec_attn'] = decoder_attn_weights
+
+        return detr_output
+
+
+
 
 
