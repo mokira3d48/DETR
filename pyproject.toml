@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=42", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "DETR"
+# version = "0.1.0"
+dynamic = ["version"]
+description = "A sample Python package"
+readme = "README.md"
+authors = [
+    { name = "DOCTOR MOKIRA", email = "dr.mokira@gmail.com" },
+]
+maintainers = [
+    { name = "CONSOLE ART CYBERNETIC", email = "ca.cybernetic@gmail.com" },
+]
+license = { file = "LICENSE" }
+classifiers = [
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+]
+keywords = ["detr", "detection-transformer", "computer-vision", "transformer", "object-detection"]
+requires-python = ">=3.10"
+dependencies = [
+    "Pyyaml",
+    "scipy==1.15.3",
+    "tqdm==4.67.1",
+    "matplotlib==3.10.8",
+    "torch==2.8.0",
+    "torchvision==0.23.0",
+    "torchinfo==1.8.0",
+    "einops==0.8.0",
+    "loguru==0.7.3",
+    "python-dotenv==1.0.0",
+]
+
+[tool.setuptools.dynamic]
+version = { attr = "detr.__version__" }
+
+[project.urls]
+# "Homepage" = "https://pyorigin.com"
+"Source" = "https://github.com/cacybernetic/DETR"
+# "Documentation" = "https://docs.pyorigin.com"
+"Bug Reports" = "https://github.com/cacybernetic/DETR/issues"
+"Changelog" = "https://github.com/cacybernetic/DETR/releases"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[project.scripts]
+detr = "detr.entrypoints.main:main"
