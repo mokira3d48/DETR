@@ -301,7 +301,7 @@ class DETR(nn.Module):
         self.d_model = config['d_model']
         self.num_queries = config['num_queries']
         self.num_classes = num_classes
-        self.num_decoder_layers = config['decoder_layers']
+        self.num_decoder_layers = config['num_decoder_layers']
         self.cls_cost_weight = config['cls_cost_weight']
         self.l1_cost_weight = config['l1_cost_weight']
         self.giou_cost_weight = config['giou_cost_weight']
@@ -323,13 +323,13 @@ class DETR(nn.Module):
 
         self.backbone_proj = nn.Conv2d(self.backbone_channels, self.d_model,
                                        kernel_size=1)
-        self.encoder = TransformerEncoder(num_layers=config['encoder_layers'],
+        self.encoder = TransformerEncoder(num_layers=config['num_encoder_layers'],
                                           num_heads=config['encoder_attn_heads'],
                                           d_model=config['d_model'],
                                           ff_inner_dim=config['ff_inner_dim'],
                                           dropout_prob=config['dropout_prob'])
         self.query_embed = nn.Parameter(torch.randn(self.num_queries, self.d_model))
-        self.decoder = TransformerDecoder(num_layers=config['decoder_layers'],
+        self.decoder = TransformerDecoder(num_layers=config['num_decoder_layers'],
                                           num_heads=config['decoder_attn_heads'],
                                           d_model=config['d_model'],
                                           ff_inner_dim=config['ff_inner_dim'],

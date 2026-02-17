@@ -30,11 +30,11 @@ train_params:
   infer_score_threshold: 0.5
   use_nms_eval : False
   use_nms_infer : True
-  seed: 1111
-  acc_steps: 1
-  num_epochs: 300
-  batch_size: 4
+  seed: 42
+  acc_steps: 64
+  num_epochs: 15
+  batch_size: 8
   lr_steps: [ 200 ]
   lr: 0.0001
-  log_steps : 500
-  ckpt_name: 'detr_voc2007.pth'
+  log_steps : 50
+  ckpt_name: 'detr_voc2012.pth'

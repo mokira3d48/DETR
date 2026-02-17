@@ -12,7 +12,7 @@ import torch
 from torch.utils.data.dataloader import DataLoader
 from torch.optim.lr_scheduler import MultiStepLR
 
-from detr.model import detr
+from detr.model import DETR
 from detr.datasets.voc import VOCDataset
 
 _device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -41,12 +41,16 @@ def train(config: Dict[str, any]) -> None:
     train_dataset = DataLoader(voc,
                                batch_size=train_config['batch_size'],
                                shuffle=True,
+                               num_workers=4,
                                collate_fn=collate_function)
 
     ## Instantiate model and load checkpoint if present;
-    model, config = detr(um_classes=dataset_config['num_classes'],
-                         bg_class_idx=dataset_config['bg_class_idx'],
-                         **model_config)
+    # model, config = detr(um_classes=dataset_config['num_classes'],
+    #                      bg_class_idx=dataset_config['bg_class_idx'],
+    #                      **model_config)
+    model = DETR(config=model_config,
+                 num_classes=dataset_config['num_classes'],
+                 bg_class_idx=dataset_config['bg_class_idx'])
     model.to(_device)
     model.train()
 
@@ -82,9 +86,16 @@ def train(config: Dict[str, any]) -> None:
     num_epochs = train_config['num_epochs']
     steps = 0
     for i in range(num_epochs):
+        logger.info(("-" * 120))
+        logger.info("Epoch: {epoch}/{num_epochs}", epoch=i, num_epochs=num_epochs)
+    
         detr_classification_losses = []
         detr_localization_losses = []
-        for idx, (ims, targets, _) in enumerate(tqdm(train_dataset)):
+        
+        pbar_desc = "Box_loss: {0} - Cls_loss {1} | training"
+        pbar = tqdm(total=len(train_dataset), leave=False, desc=pbar_desc.format('--', '--'))
+
+        for _, (ims, targets, _) in enumerate(train_dataset, 1):
             for target in targets:
                 target['boxes'] = target['boxes'].float().to(_device)
                 target['labels'] = target['labels'].long().to(_device)
@@ -97,25 +108,36 @@ def train(config: Dict[str, any]) -> None:
             detr_localization_losses.append(sum(batch_losses['bbox_regression']).item())
             loss = loss / acc_steps
             if torch.isnan(loss):
-                logger.warning('Loss is becoming nan. Exiting')
+                logger.warning('Loss is becoming nan. Jumping to next.')
                 continue
             loss.backward()
 
-            if (idx + 1) % acc_steps == 0:
+            msg = pbar_desc.format(
+                f'{np.mean(detr_classification_losses):7.4f}',
+                f'{np.mean(detr_localization_losses):7.4f}'
+            )
+
+            steps += images.shape[0]
+            if steps >= acc_steps:
                 optimizer.step()
                 optimizer.zero_grad()
-            if steps % train_config['log_steps'] == 0:
-                loss_output = ''
-                loss_output += 'DETR Classification Loss : {:.4f}'.format(
-                    np.mean(detr_classification_losses))
-                loss_output += ' | DETR Localization Loss : {:.4f}'.format(
-                    np.mean(detr_localization_losses))
-                logger.info(loss_output, lr_scheduler.get_last_lr())
-            steps += 1
+                lr_scheduler.step()
+
+                pbar.write(msg)
+                steps = 0
+            # if steps % train_config['log_steps'] == 0:
+            #     loss_output = ''
+            #     loss_output += 'DETR Classification Loss : {:.4f}'.format(
+            #         np.mean(detr_classification_losses))
+            #     loss_output += ' | DETR Localization Loss : {:.4f}'.format(
+            #         np.mean(detr_localization_losses))
+
+            pbar.set_description(msg)
+            pbar.set_postfix({'LR': optimizer.param_groups[0]['lr']})
+            pbar.update(1)
 
         optimizer.step()
         optimizer.zero_grad()
-        lr_scheduler.step()
 
         logger.info('Finished epoch {}'.format(i+1))
         loss_output = ''
@@ -136,6 +158,8 @@ def main() -> None:
         action = sys.argv[1]
     if len(sys.argv) > 2:
         config_path = sys.argv[2]
+    
+    import json
 
     if action == 'train':
         # Read the config file #
@@ -145,7 +169,7 @@ def main() -> None:
             except yaml.YAMLError as exc:
                 logger.exception(exc)
                 sys.exit(1)
-            logger.info(config)
+            logger.info(json.dumps(config, indent=2))
         train(config)
     else:
         logger.warning("The action named {action} is not implemented.", action=action)
