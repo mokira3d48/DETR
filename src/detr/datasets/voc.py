@@ -35,6 +35,9 @@ def load_images_and_anns(im_sets, label2idx, ann_fname, split):
 
         for im_name in im_names:
             ann_file = os.path.join(ann_dir, '{}.xml'.format(im_name))
+            if not os.path.isfile(ann_file):
+                logger.warning("No such file at: {0}".format(ann_file))
+                continue
             im_info = {}
             ann_info = ET.parse(ann_file)
             root = ann_info.getroot()

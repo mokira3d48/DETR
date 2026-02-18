@@ -4,6 +4,7 @@ scipy==1.15.3
 # scikit-learn==1.8.0
 tqdm==4.67.1
 matplotlib==3.10.8
+opencv-python==4.13.0.92
 torch==2.8.0
 torchvision==0.23.0
 torchinfo==1.8.0

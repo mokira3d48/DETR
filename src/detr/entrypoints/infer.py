@@ -4,10 +4,10 @@ import os
 import yaml
 import random
 from tqdm import tqdm
-from model.detr import DETR
+from detr.model import DETR
 import numpy as np
 import cv2
-from dataset.voc import VOCDataset
+from detr.datasets.voc import VOCDataset
 from torch.utils.data.dataloader import DataLoader
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -205,7 +205,6 @@ def infer(args):
         os.mkdir('samples')
 
     model, voc, test_dataset, config = load_model_and_dataset(args)
-    import cv2
     num_samples = 5
     for i in tqdm(range(num_samples)):
         dataset_idx = random.randint(0, len(voc))
